@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>חיפוש יוטיוב מתקדם</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body class="bg-gray-50 text-gray-900 font-sans pb-10">
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const createIcon = (iconName) => {
+            return () => {
+                const el = React.createElement('i', { 'data-lucide': iconName, className: "w-5 h-5" });
+                React.useEffect(() => { lucide.createIcons(); }, []);
+                return el;
+            };
+        };
+
+        const SearchIcon = createIcon('search');
+        const PlayIcon = createIcon('play');
+        const SettingsIcon = createIcon('settings');
+        const ClockIcon = createIcon('clock');
+        const CalendarIcon = createIcon('calendar');
+        const CheckSquareIcon = createIcon('check-square');
+        const SquareIcon = createIcon('square');
+        const ListVideoIcon = createIcon('list-video');
+        const SkipForwardIcon = createIcon('skip-forward');
+        const SkipBackIcon = createIcon('skip-back');
+        const RewindIcon = createIcon('rewind');
+        const FastForwardIcon = createIcon('fast-forward');
+        const TimerIcon = createIcon('timer');
+        const TimerOffIcon = createIcon('timer-off');
+        const AlertCircleIcon = createIcon('alert-circle');
+
+        const parseDurationToSeconds = (duration) => {
+            const match = duration.match(/PT(\d+H)?(\d+M)?(\d+S)?/);
+            if (!match) return 0;
+            const hours = parseInt(match[1]) || 0;
+            const minutes = parseInt(match[2]) || 0;
+            const seconds = parseInt(match[3]) || 0;
+            return hours * 3600 + minutes * 60 + seconds;
+        };
+
+        const formatSeconds = (totalSeconds) => {
+            const hours = Math.floor(totalSeconds / 3600);
+            const minutes = Math.floor((totalSeconds % 3600) / 60);
+            const seconds = totalSeconds % 60;
+            if (hours > 0) {
+                return `${hours}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+            }
+            return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+        };
+
+        function App() {
+            const [apiKey, setApiKey] = React.useState(localStorage.getItem('yt_api_key') || '');
+            const [showSettings, setShowSettings] = React.useState(!apiKey);
+            const [query, setQuery] = React.useState('');
+            const [exactMatch, setExactMatch] = React.useState(false);
+            const [durationLimit, setDurationLimit] = React.useState('all');
+            const [timeFilter, setTimeFilter] = React.useState('all');
+            const [customStartDate, setCustomStartDate] = React.useState('');
+            const [customEndDate, setCustomEndDate] = React.useState('');
+            const [results, setResults] = React.useState([]);
+            const [loading, setLoading] = React.useState(false);
+            const [error, setError] = React.useState('');
+            const [playingIndex, setPlayingIndex] = React.useState(-1);
+            const [playMode, setPlayMode] = React.useState('single');
+            
+            const playerRef = React.useRef(null);
+            const ytReadyRef = React.useRef(false);
+
+            const [sleepTimerActive, setSleepTimerActive] = React.useState(false);
+            const [sleepTimerMinutes, setSleepTimerMinutes] = React.useState(30);
+            const [sleepTimeRemaining, setSleepTimeRemaining] = React.useState(0);
+
+            React.useEffect(() => {
+                if (!window.YT) {
+                    const tag = document.createElement('script');
+                    tag.src = 'https://www.youtube.com/iframe_api';
+                    const firstScriptTag = document.getElementsByTagName('script')[0];
+                    firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+                    window.onYouTubeIframeAPIReady = () => { ytReadyRef.current = true; };
+                } else {
+                    ytReadyRef.current = true;
+                }
+                setTimeout(() => lucide.createIcons(), 500);
+            }, []);
+
+            React.useEffect(() => {
+                let interval;
+                if (sleepTimerActive && sleepTimeRemaining > 0) {
+                    interval = setInterval(() => {
+                        setSleepTimeRemaining((prev) => {
+                            if (prev <= 1) {
+                                if (playerRef.current && typeof playerRef.current.pauseVideo === 'function') {
+                                    playerRef.current.pauseVideo();
+                                }
+                                setSleepTimerActive(false);
+                                setPlayMode('single');
+                                return 0;
+                            }
+                            return prev - 1;
+                        });
+                    }, 1000);
+                }
+                return () => clearInterval(interval);
+            }, [sleepTimerActive, sleepTimeRemaining]);
+
+            const toggleSleepTimer = () => {
+                if (sleepTimerActive) {
+                    setSleepTimerActive(false);
+                    setSleepTimeRemaining(0);
+                } else {
+                    const mins = Math.max(1, parseInt(sleepTimerMinutes) || 30);
+                    setSleepTimerMinutes(mins);
+                    setSleepTimeRemaining(mins * 60);
+                    setSleepTimerActive(true);
+                }
+            };
+
+            React.useEffect(() => {
+                if (playingIndex >= 0 && results[playingIndex] && (ytReadyRef.current || window.YT)) {
+                    const videoId = results[playingIndex].id;
+                    if (!playerRef.current) {
+                        playerRef.current = new window.YT.Player('youtube-player', {
+                            height: '100%', width: '100%', videoId: videoId,
+                            playerVars: { autoplay: 1, playsinline: 1, enablejsapi: 1 },
+                            events: { onStateChange: (e) => { if (e.data === 0 && playMode === 'all') playNext(); } }
+                        });
+                    } else if (typeof playerRef.current.loadVideoById === 'function') {
+                        playerRef.current.loadVideoById(videoId);
+                    }
+                }
+            }, [playingIndex, results, playMode]);
+
+            const playNext = () => {
+                setPlayingIndex((prev) => {
+                    if (prev + 1 < results.length) return prev + 1;
+                    setPlayMode('single');
+                    return prev;
+                });
+            };
+
+            const playPrev = () => { setPlayingIndex((prev) => (prev > 0 ? prev - 1 : prev)); };
+            const skipForward15 = () => { if (playerRef.current?.getCurrentTime) playerRef.current.seekTo(playerRef.current.getCurrentTime() + 15, true); };
+            const skipBackward15 = () => { if (playerRef.current?.getCurrentTime) playerRef.current.seekTo(Math.max(0, playerRef.current.getCurrentTime() - 15), true); };
+
+            const handleSaveKey = (e) => {
+                setApiKey(e.target.value);
+                localStorage.setItem('yt_api_key', e.target.value);
+            };
+
+            const calculatePublishedAfter = () => {
+                if (timeFilter === 'all' || timeFilter === 'custom') return null;
+                const date = new Date();
+                if (timeFilter === '1w') date.setDate(date.getDate() - 7);
+                else if (timeFilter.endsWith('m')) date.setMonth(date.getMonth() - parseInt(timeFilter));
+                else if (timeFilter.endsWith('y')) date.setFullYear(date.getFullYear() - parseInt(timeFilter));
+                return date.toISOString();
+            };
+
+            const handleSearch = async (e) => {
+                if (e) e.preventDefault();
+                if (!apiKey) { setError("אנא הזן מפתח API בהגדרות"); setShowSettings(true); return; }
+                if (!query.trim()) { setError("אנא הזן מילות חיפוש"); return; }
+
+                setLoading(true); setError(''); setResults([]); setPlayingIndex(-1);
+                if (playerRef.current?.stopVideo) playerRef.current.stopVideo();
+
+                try {
+                    let finalQuery = exactMatch ? `"${query}"` : query;
+                    let searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&q=${encodeURIComponent(finalQuery)}&type=video&maxResults=50&key=${apiKey}`;
+                    
+                    const publishedAfter = calculatePublishedAfter();
+                    if (publishedAfter) searchUrl += `&publishedAfter=${publishedAfter}`;
+                    if (timeFilter === 'custom') {
+                        if (customStartDate) searchUrl += `&publishedAfter=${new Date(customStartDate).toISOString()}`;
+                        if (customEndDate) searchUrl += `&publishedBefore=${new Date(customEndDate).toISOString()}`;
+                    }
+                    if (durationLimit === 'over20') searchUrl += `&videoDuration=long`;
+
+                    const searchRes = await fetch(searchUrl);
+                    const searchData = await searchRes.json();
+                    if (searchData.error) throw new Error(searchData.error.message || "שגיאה בחיפוש");
+                    if (!searchData.items || searchData.items.length === 0) { setLoading(false); return; }
+
+                    const videoIds = searchData.items.map(item => item.id.videoId).join(',');
+                    const videosUrl = `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=${videoIds}&key=${apiKey}`;
+                    const videosRes = await fetch(videosUrl);
+                    const videosData = await videosRes.json();
+
+                    let finalResults = videosData.items.map(v => ({
+                        id: v.id, title: v.snippet.title, channelTitle: v.snippet.channelTitle,
+                        thumbnail: v.snippet.thumbnails?.medium?.url || v.snippet.thumbnails?.default?.url,
+                        publishedAt: v.snippet.publishedAt, durationSeconds: parseDurationToSeconds(v.contentDetails.duration)
+                    }));
+
+                    if (durationLimit !== 'all' && durationLimit !== 'over20') {
+                        const limits = { '5': 300, '10': 600, '15': 900, '20': 1200 };
+                        finalResults = finalResults.filter(v => v.durationSeconds <= limits[durationLimit]);
+                    } else if (durationLimit === 'over20') {
+                        finalResults = finalResults.filter(v => v.durationSeconds > 1200);
+                    }
+                    setResults(finalResults);
+                } catch (err) {
+                    setError(err.message || "אירעה שגיאה.");
+                } finally { setLoading(false); setTimeout(() => lucide.createIcons(), 200); }
+            };
+
+            return (
+                <div className="min-h-screen bg-gray-50 text-gray-900 pb-10">
+                    <header className="bg-red-600 text-white shadow-md sticky top-0 z-50">
+                        <div className="max-w-6xl mx-auto px-4 py-4 flex justify-between items-center">
+                            <div className="flex items-center gap-2">
+                                <ListVideoIcon />
+                                <h1 className="text-xl font-bold">נגן יוטיוב מתקדם לנייד</h1>
+                            </div>
+                            <button onClick={() => setShowSettings(!showSettings)} className="p-2 hover:bg-red-700 rounded-full transition">
+                                <SettingsIcon />
+                            </button>
+                        </div>
+                    </header>
+
+                    <main className="max-w-6xl mx-auto px-4 py-4 flex flex-col gap-4">
+                        {showSettings && (
+                            <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200">
+                                <label className="block text-sm font-semibold mb-2">מפתח YouTube Data API v3</label>
+                                <input type="password" value={apiKey} onChange={handleSaveKey} placeholder="הדבק מפתח API..." className="w-full px-3 py-2 border rounded-lg focus:outline-none text-left" dir="ltr" />
+                            </div>
+                        )}
+
+                        <form onSubmit={handleSearch} className="bg-white p-4 rounded-xl shadow-sm border border-gray-200 flex flex-col gap-3">
+                            <div>
+                                <label className="block text-sm font-semibold mb-1">חיפוש</label>
+                                <input type="text" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="מחפש משהו..." className="w-full px-3 py-2 bg-gray-50 border rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500" />
+                            </div>
+
+                            <div className="flex items-center gap-2 py-1 cursor-pointer" onClick={() => setExactMatch(!exactMatch)}>
+                                {exactMatch ? <CheckSquareIcon /> : <SquareIcon />}
+                                <span className="text-sm select-none">חיפוש מדויק (כל המילים חובה)</span>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label className="text-xs font-semibold block text-gray-600 mb-0.5">אורך סרטון</label>
+                                    <select value={durationLimit} onChange={(e) => setDurationLimit(e.target.value)} className="w-full text-sm p-2 bg-gray-50 border rounded-lg">
+                                        <option value="all">ללא הגבלה</option>
+                                        <option value="5">עד 5 דק'</option>
+                                        <option value="10">עד 10 דק'</option>
+                                        <option value="15">עד 15 דק'</option>
+                                        <option value="20">עד 20 דק'</option>
+                                        <option value="over20">מעל 20 דק'</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="text-xs font-semibold block text-gray-600 mb-0.5">זמן העלאה</label>
+                                    <select value={timeFilter} onChange={(e) => setTimeFilter(e.target.value)} className="w-full text-sm p-2 bg-gray-50 border rounded-lg">
+                                        <option value="all">בכל הזמנים</option>
+                                        <option value="1w">שבוע אחרון</option>
+                                        <option value="1m">חודש אחרון</option>
+                                        <option value="2m">חצי שנה אחרונה</option>
+                                        <option value="1y">שנה אחרונה</option>
+                                        <option value="2y">שנתיים אחרונות</option>
+                                        <option value="5y">5 שנים אחרונות</option>
+                                        <option value="custom">תאריכים מותאמים</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            {timeFilter === 'custom' && (
+                                <div className="grid grid-cols-2 gap-2 mt-1">
+                                    <input type="date" value={customStartDate} onChange={e => setCustomStartDate(e.target.value)} className="p-1 text-xs border rounded" />
+                                    <input type="date" value={customEndDate} onChange={e => setCustomEndDate(e.target.value)} className="p-1 text-xs border rounded" />
+                                </div>
+                            )}
+
+                            <button type="submit" disabled={loading} className="w-full bg-red-600 text-white font-bold py-2.5 rounded-lg transition active:bg-red-700">
+                                {loading ? "מחפש..." : "חפש"}
+                            </button>
+                        </form>
+
+                        {results.length > 0 && (
+                            <button onClick={() => { setPlayMode('all'); setPlayingIndex(0); }} className="w-full bg-slate-800 text-white font-semibold py-2.5 rounded-lg shadow flex justify-center items-center gap-2">
+                                <ListVideoIcon /> הפעל הכל ברצף ({results.length})
+                            </button>
+                        )}
+
+                        {error && <div className="bg-red-100 border-r-4 border-red-500 text-red-700 p-3 rounded text-sm">{error}</div>}
+
+                        {/* אזור הנגן והשליטה */}
+                        <div className="bg-black rounded-xl overflow-hidden shadow-lg aspect-video w-full relative">
+                            {playingIndex === -1 ? (
+                                <div className="text-gray-500 absolute inset-0 flex flex-col items-center justify-center gap-2">
+                                    <PlayIcon /> <p className="text-sm">בחר סרטון מהרשימה לנגינה</p>
+                                </div>
+                            ) : (
+                                <div id="youtube-player" className="absolute top-0 left-0 w-full h-full"></div>
+                            )}
+                        </div>
+
+                        {playingIndex >= 0 && results[playingIndex] && (
+                            <div className="bg-white p-3 rounded-xl shadow-sm border flex flex-col gap-3">
+                                <h3 className="font-bold text-sm line-clamp-1" dangerouslySetInnerHTML={{__html: results[playingIndex].title}}></h3>
+                                
+                                <div className="flex flex-col sm:flex-row gap-3 items-center justify-between border-t pt-2">
+                                    {/* כפתורי הרצה */}
+                                    <div className="flex items-center gap-2" dir="ltr">
+                                        <button onClick={playPrev} disabled={playingIndex === 0} className="p-2 bg-gray-100 rounded-full"><SkipBackIcon /></button>
+                                        <button onClick={skipBackward15} className="flex items-center p-2 bg-gray-100 rounded-full font-bold text-xs"><RewindIcon />15</button>
+                                        <button onClick={skipForward15} className="flex items-center p-2 bg-gray-100 rounded-full font-bold text-xs">15<FastForwardIcon /></button>
+                                        <button onClick={playNext} disabled={playingIndex >= results.length - 1} className="p-2 bg-gray-100 rounded-full"><SkipForwardIcon /></button>
+                                    </div>
+
+                                    {/* טיימר שינה */}
+                                    <div className="flex items-center gap-2 bg-gray-50 p-1.5 rounded-lg border w-full sm:w-auto justify-between">
+                                        <span className="text-xs font-mono font-bold text-gray-600 flex items-center gap-1">
+                                            {sleepTimerActive ? <TimerIcon /> : <TimerOffIcon />}
+                                            {sleepTimerActive ? formatSeconds(sleepTimeRemaining) : 'טיימר שינה'}
+                                        </span>
+                                        {!sleepTimerActive && <input type="number" value={sleepTimerMinutes} onChange={(e) => setSleepTimerMinutes(e.target.value)} className="w-10 text-xs border text-center p-0.5 rounded" />}
+                                        <button onClick={toggleSleepTimer} className="text-xs px-2 py-1 bg-gray-200 rounded font-bold">{sleepTimerActive ? 'בטל' : 'הפעל'}</button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* רשימת תוצאות */}
+                        <div className="bg-white rounded-xl shadow-sm border p-3 flex flex-col gap-2">
+                            <h2 className="font-bold text-base">תוצאות חיפוש</h2>
+                            {results.length === 0 && !loading && <p className="text-xs text-gray-400 text-center py-6">אין תוצאות להצגה.</p>}
+                            <div className="flex flex-col gap-2 max-h-[400px] overflow-y-auto">
+                                {results.map((video, idx) => (
+                                    <div key={video.id} onClick={() => { setPlayMode('single'); setPlayingIndex(idx); }} className={`flex gap-3 p-1.5 rounded-lg border text-right cursor-pointer ${idx === playingIndex ? 'bg-red-50 border-red-200' : 'border-transparent border-b-gray-100'}`}>
+                                        <img src={video.thumbnail} className="w-24 h-16 object-cover rounded bg-gray-100" />
+                                        <div className="flex-1 min-w-0 flex flex-col justify-center">
+                                            <h4 className="font-semibold text-xs line-clamp-2" dangerouslySetInnerHTML={{__html: video.title}}></h4>
+                                            <span className="text-[10px] text-gray-400 mt-1">{formatSeconds(video.durationSeconds)} | {video.channelTitle}</span>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    </main>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
